@@ -13,7 +13,7 @@ const $=id=>document.getElementById(id);
 let D={keluarga:[],anggota:[]},sel=null,editKel=null,editAng=null;
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function msg(t){const m=$('msg');m.textContent=t;m.style.display='block';setTimeout(()=>m.style.display='none',2500)}
-const sb=supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);let ME=null,UL=[];
+const SHEETS=typeof BACKEND!=='undefined'&&BACKEND==='sheets',sb=SHEETS?null:supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);let ME=null,UL=[];
 const MK=[['ID','id'],['No KK','no_kk'],['Kepala Keluarga','kepala_keluarga'],['Alamat','alamat'],['Tgl Pernikahan','tgl_pernikahan'],['Telepon','telepon'],['Status Rumah','status_rumah'],['Catatan','catatan']];
 const MA=[['ID','id'],['ID Keluarga','id_keluarga'],['Nama','nama'],['Hubungan','hubungan'],['Jenis Kelamin','jenis_kelamin'],['Tgl Lahir','tgl_lahir'],['Status Baptis','status_baptis'],['Pendidikan','pendidikan'],['Status Pekerjaan','status_pekerjaan'],['Jenis Pekerjaan/Instansi','jenis_pekerjaan'],['Catatan','catatan'],['Komuni','komuni'],['Krisma','krisma'],['Status Perkawinan','status_perkawinan'],['Pelayanan','pelayanan'],['Status Anggota','status_anggota'],['Tgl Status','tgl_status']];
 const fromDb=(M,r)=>{const o={};M.forEach(([a,b])=>o[a]=r[b]==null?'':String(r[b]));if(o['Status Anggota']==='')o['Status Anggota']='Aktif';return o};
@@ -42,6 +42,9 @@ const API={
   async kunjHapus(id){ck(await sb.from('kunjungan').delete().eq('id',id))},
   async tamuAktif(){return !!(await sb.rpc('tamu_aktif')).data},
   async aturTamu(v){ck(await sb.from('pengaturan').update({nilai:v?'1':'0'}).eq('kunci','tamu'))},
+  async _kelUpd(o){ck(await sb.from('keluarga').update(toDb(MK,o)).eq('id',o.ID))},
+  async _kelIns(l){ck(await sb.from('keluarga').insert(l.map(o=>toDb(MK,o))))},
+  async _angIns(l){ck(await sb.from('anggota').insert(l.map(o=>toDb(MA,o))))},
   async imporData(rows){
     if(rows.length>2000)throw new Error('Maksimal 2000 baris sekali impor');
     const d=await API.getData(),h={kelBaru:0,kelUbah:0,angBaru:0,dilewati:0,galat:[]};
@@ -64,9 +67,9 @@ const API={
       const a={ID:crypto.randomUUID(),'ID Keluarga':id,Nama:nama};
       ['Hubungan','Jenis Kelamin','Tgl Lahir','Status Baptis','Pendidikan','Status Pekerjaan','Jenis Pekerjaan/Instansi','Komuni','Krisma','Status Perkawinan','Pelayanan'].forEach(k=>a[k]=val(k));
       angBaru.push(a);h.angBaru++});
-    const baru=[];for(const k in grup){const g=grup[k];if(g.baru){baru.push(g.o);h.kelBaru++}else{ck(await sb.from('keluarga').update(toDb(MK,g.o)).eq('id',g.o.ID));h.kelUbah++}}
-    for(let i=0;i<baru.length;i+=200)ck(await sb.from('keluarga').insert(baru.slice(i,i+200).map(o=>toDb(MK,o))));
-    for(let i=0;i<angBaru.length;i+=200)ck(await sb.from('anggota').insert(angBaru.slice(i,i+200).map(o=>toDb(MA,o))));
+    const baru=[];for(const k in grup){const g=grup[k];if(g.baru){baru.push(g.o);h.kelBaru++}else{await API._kelUpd(g.o);h.kelUbah++}}
+    for(let i=0;i<baru.length;i+=200)await API._kelIns(baru.slice(i,i+200));
+    for(let i=0;i<angBaru.length;i+=200)await API._angIns(angBaru.slice(i,i+200));
     return h}
 };
 function call(fn,args,ok){API[fn](...args).then(ok).catch(e=>{msg(e.message);if(/JWT|session/i.test(e.message))keluar()})}
@@ -100,10 +103,11 @@ function start(){const ad=ME.role==='admin',tm=ME.role==='tamu';document.body.cl
   $('t1').style.display=(ad||tm)?'':'none';$('btnSandi').style.display=tm?'none':'';
   $('me').textContent=tm?'Mode tamu (hanya lihat)':ME.email+' ('+ME.role+')  ';tab(ad||tm?1:2);load()}
 function gantiSandi(){const a=prompt('Kata sandi lama:');if(a==null)return;const b=prompt('Kata sandi baru (minimal 6 karakter):');if(!b)return;call('gantiPassword',[a,b],()=>msg('Kata sandi diganti'))}
-function renderAkun(){call('daftarUser',[],async U=>{UL=U.sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1));const on=await API.tamuAktif(),ST={pending:'Menunggu',aktif:'Aktif',ditolak:'Ditolak'},np=UL.filter(x=>x.status==='pending').length;
+function renderAkun(){call('daftarUser',[],async U=>{UL=U.sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1));const on=await API.tamuAktif(),onL=SHEETS?await API.laguTamuAktif().catch(()=>false):false,ST={pending:'Menunggu',aktif:'Aktif',ditolak:'Ditolak'},np=UL.filter(x=>x.status==='pending').length;
   $('akun').innerHTML=`<div class="jh"><div><h2>Akun pengguna</h2><p>${UL.length} akun terdaftar</p></div></div>
   ${np?`<div class="warnbar"><b>${np} akun menunggu persetujuan.</b> Klik Setujui, pilih keluarga, lalu simpan.</div>`:''}
   <div class="sw-card"><div><b>Akses tamu</b><span>Tamu bisa melihat data tanpa login. No KK dan tanggal lahir disembunyikan, dan tamu tidak bisa mengubah apa pun.</span></div><label class="sw"><input type="checkbox" ${on?'checked':''} onchange="call('aturTamu',[this.checked],()=>msg('Pengaturan tamu disimpan'))"><i></i></label></div>
+  ${SHEETS?`<div class="sw-card"><div><b>Lagu Misa untuk tamu</b><span>Tamu (tanpa login) boleh membuka daftar dan isi lagu misa. Matikan jika lirik tidak boleh dilihat umum.</span></div><label class="sw"><input type="checkbox" ${onL?'checked':''} onchange="call('aturLaguTamu',[this.checked],()=>msg('Pengaturan lagu disimpan'))"><i></i></label></div>`:''}
   <div class="ucg">${UL.map(x=>{const kk=(D.keluarga.find(k=>k.ID===x.id_keluarga)||{})['Kepala Keluarga'];return `<div class="uc"><div class="av" style="background:${avc(x.email)}">${ini(x.email)}</div><div class="uc-n"><b>${esc(x.email)}</b><span>${x.role==='admin'?'Admin':'Umat'}${kk?' · '+esc(kk):''} <i class="bd st-${x.status}">${ST[x.status]||esc(x.status)}</i></span></div><button class="${x.status==='pending'?'':'alt'} sm" onclick="formUser('${x.id}')">${x.status==='pending'?'Setujui':'Ubah'}</button></div>`}).join('')}</div>`})}
 function formUser(id){const x=UL.find(u=>u.id===id);$('u_name').value=x.email;$('u_name').dataset.id=id;$('u_status').value=x.status==='pending'?'aktif':x.status;$('u_role').value=x.role;
   $('u_kel').innerHTML=D.keluarga.map(k=>`<option value="${k.ID}">${esc(k['Kepala Keluarga'])} - ${esc(k.Alamat)}</option>`).join('');if(x.id_keluarga)$('u_kel').value=x.id_keluarga;$('u_role').onchange();$('dUser').showModal()}
@@ -356,7 +360,7 @@ function sortPas(k){if(PSK===k)PSD=-PSD;else{PSK=k;PSD=1}renderPas()}
 function xlsxPas(){unduhXlsx('data-pasangan.xlsx','Pasangan',['No','Suami','Istri','Tgl Pernikahan','Lama (tahun)','Usia suami','Usia istri','Alamat','Telepon'],pasRows().map((x,i)=>[i+1,x.Suami,x.Istri,x['Tgl Pernikahan'],x.Lama,x['Usia Suami'],x['Usia Istri'],x.Alamat,x.Telepon]))}
 (()=>{const o=tab;tab=function(n){o(n);$('pas').style.display=n==6?'block':'none';$('t6').classList.toggle('on',n==6);if(n==6){$('ptitle').textContent='Data pasangan';renderPas()}}})();
 const RECOVERY=/type=recovery/.test(location.hash);
-sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){$('login').style.display='none';if(!$('dReset').open)$('dReset').showModal()}});
+if(sb)sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){$('login').style.display='none';if(!$('dReset').open)$('dReset').showModal()}});
 async function lupa(){const e=$('l_u').value.trim();if(!e){$('l_err').textContent='Isi email Anda dulu, lalu klik Lupa kata sandi.';return}
   const r=await sb.auth.resetPasswordForEmail(e,{redirectTo:location.origin+location.pathname});$('l_err').textContent='';
   msg(r.error?'Gagal: '+r.error.message:'Jika email terdaftar, tautan reset sudah dikirim. Cek kotak masuk dan folder spam.')}
@@ -396,7 +400,7 @@ function renderJad(){const ad=ME&&ME.role==='admin',t=hariIni(),J=D.jadwal||[],d
     const p=j.tanggal.split('-').map(Number),dt=new Date(p[0],p[1]-1,p[2]),tag=j.tanggal===t?'<i class="tg now">Hari ini</i>':j.tanggal===bsk?'<i class="tg">Besok</i>':'';
     const pet=!doa&&j.petugas?`<div class="jp">${j.petugas.split(',').map(x=>x.trim()).filter(Boolean).map(x=>`<span>${esc(x)}</span>`).join('')}</div>`:'';
     items+=`<div class="ji" style="--c:${JC[j.jenis]||C.navy}"><div class="jd"><b>${p[2]}</b><span>${BLNS[p[1]-1]}</span><small>${HARI[dt.getDay()]}</small></div><div class="jb"><div class="jt">${doa?'Tuan rumah: '+esc(j.tuan_rumah):esc(JK)}${tag}</div>
-    <div class="jm">${j.jam?`<span>${IC.clock}${esc(j.jam)}</span>`:''}${j.lokasi?`<span>${IC.pin}${esc(j.lokasi)}</span>`:''}</div>${pet}${j.catatan?`<div class="jc">${esc(j.catatan)}</div>`:''}</div>${ad?`<div class="ja"><button class="alt sm" onclick="formJad('${j.id}')">Ubah</button><button class="del sm" onclick="hapusJad('${j.id}')">Hapus</button></div>`:''}</div>`});
+    <div class="jm">${j.jam?`<span>${IC.clock}${esc(j.jam)}</span>`:''}${j.lokasi?`<span>${IC.pin}${esc(j.lokasi)}</span>`:''}</div>${pet}${j.catatan?`<div class="jc">${esc(j.catatan)}</div>`:''}${typeof setlistHtml==='function'?setlistHtml(j):''}</div>${ad?`<div class="ja"><button class="alt sm" onclick="formJad('${j.id}')">Ubah</button><button class="del sm" onclick="hapusJad('${j.id}')">Hapus</button></div>`:''}</div>`});
   $('jad').innerHTML=`<div class="jl"><nav class="jcats">${JN.map(n=>`<button class="jcat${n===JK?' on':''}" style="--c:${JC[n]}" onclick="JK='${n}';renderJad()"><i></i><span>${n}</span><em>${up(n)}</em></button>`).join('')}</nav>
   <div class="jr"><div class="jh"><div><h2>${JK}</h2><p>${up(JK)} jadwal mendatang</p></div><div class="row"><div class="seg"><button class="${JP?'':'on'}" onclick="JP=false;renderJad()">Akan datang</button><button class="${JP?'on':''}" onclick="JP=true;renderJad()">Sudah lewat</button></div>${ad?'<button class="alt" onclick="jadImpor()">Impor Excel</button><button onclick="formJad()">Tambah jadwal</button>':''}</div></div>
   ${items||`<div class="jempty"><div>${IC.cal}</div><b>${JP?'Belum ada riwayat jadwal':'Belum ada jadwal mendatang'}</b><p>${ad?'Klik Tambah jadwal untuk membuat jadwal '+JK+'.':'Jadwal akan tampil di sini setelah diatur oleh pengurus.'}</p></div>`}${doa&&ad&&!JP?giliranHtml():''}</div></div>`}
